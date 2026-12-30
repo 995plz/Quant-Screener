@@ -1,6 +1,4 @@
 pandas
 openpyxl
-pandas
-openpyxl
-git+https://github.com/shner-elmo/TradingView-Screener.git
 requests
+
