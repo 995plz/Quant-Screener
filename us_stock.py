@@ -4,33 +4,52 @@ import traceback
 
 try:
     print("正在檢查環境並載入套件...")
-    from tradingview_screener import Query
+    import requests
     import pandas as pd
     import datetime
-    import numpy as np # 新增 numpy 用來處理空值
+    import numpy as np
 
     print("連線至 TradingView 抓取美股成交值前 200 名資料...")
 
     columns = [
-        'name', 'close', 'change', 'Perf.W', 'volume', 
+        'name', 'close', 'change', 'Perf.W', 'volume',
         'Value.Traded', 'relative_volume_10d_calc', 'ADR', 'market_cap_basic', 'sector'
     ]
 
-    query = (Query().set_markets('america').select(*columns).order_by('Value.Traded', ascending=False).limit(200))
-    df = query.get_scanner_data()[1]
+    url = "https://scanner.tradingview.com/america/scan"
+    payload = {
+        "markets": ["america"],
+        "symbols": {"query": {"types": []}, "tickers": []},
+        "options": {"lang": "en"},
+        "columns": columns,
+        "sort": {"sortBy": "Value.Traded", "sortOrder": "desc"},
+        "range": [0, 200],
+    }
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Content-Type": "application/json",
+    }
 
-    # 防呆：確保 close 不是 0 或空值才計算 ADR
-    df['ADR'] = np.where(df['close'] > 0, (df['ADR'] / df['close']) * 100, 0)
-    
+    resp = requests.post(url, json=payload, headers=headers, timeout=30)
+    resp.raise_for_status()
+    raw_data = resp.json().get("data", [])
+
+    if not raw_data:
+        raise ValueError("TradingView API 回傳空資料，請確認網路連線或稍後再試。")
+
+    df = pd.DataFrame([item["d"] for item in raw_data], columns=columns)
+
+    # 防呆：確保 close 與 ADR 為有效數值才計算 ADR %
+    df['close'] = pd.to_numeric(df['close'], errors='coerce')
+    df['ADR'] = pd.to_numeric(df['ADR'], errors='coerce')
+    df['ADR'] = np.where((df['close'] > 0) & df['ADR'].notna(), (df['ADR'] / df['close']) * 100, 0)
+
     df = df.rename(columns={
         'name': 'Symbol', 'close': 'Price', 'change': 'Chg %',
         'Perf.W': 'Perf % 1W', 'volume': 'Vol', 'Value.Traded': 'Price x vol',
         'relative_volume_10d_calc': 'Rel vol', 'ADR': 'ADR %',
         'market_cap_basic': 'Mkt cap', 'sector': 'Sector'
     })
-    
-    if 'ticker' in df.columns:
-        df = df.drop(columns=['ticker'])
 
     df.index = range(1, len(df) + 1)
     df.index.name = '排名'
@@ -78,28 +97,28 @@ try:
         return out_df
 
     main_html_df = format_df_for_html(df)
-    top20_daily_html_df = format_df_for_html(top20_daily_df) 
+    top20_daily_html_df = format_df_for_html(top20_daily_df)
     top20_html_df = format_df_for_html(top20_perf_df)
 
     time_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     date_display = datetime.datetime.now().strftime("%Y-%m-%d")
-    
+
     html_content = f"""<!DOCTYPE html><html lang="zh-TW"><head><meta charset="UTF-8"><title>US Top 200 Screener</title><style>body {{ background-color: #131722; color: #d1d4dc; font-family: -apple-system, sans-serif; padding: 30px; margin: 0; }} .header-title {{ color: #ffffff; margin-bottom: 20px; font-size: 24px; font-weight: bold; border-left: 4px solid #2962ff; padding-left: 10px; }} .sub-title {{ color: #ffffff; margin-bottom: 20px; font-size: 20px; font-weight: bold; border-left: 4px solid #f23645; padding-left: 10px; }} .section-divider {{ margin: 50px 0; border-top: 2px dashed #2a2e39; }} table {{ width: 100%; border-collapse: collapse; font-size: 13px; }} th {{ background-color: #1e222d; color: #868993; font-weight: normal; padding: 12px 10px; text-align: right; border-bottom: 1px solid #2a2e39; border-top: 1px solid #2a2e39; white-space: nowrap; }} th:nth-child(1), th:nth-child(2), th:last-child, td:nth-child(1), td:nth-child(2), td:last-child {{ text-align: left; }} td {{ padding: 10px; border-bottom: 1px solid #2a2e39; text-align: right; }} tr:hover {{ background-color: #2a2e39; }}</style></head><body><div class="header-title">美股成交值 Top 200 篩選報告 ({date_display})</div>{main_html_df.to_html(escape=False)}<div class="section-divider"></div><div class="sub-title">🚀 當日漲幅最強 Top 20 (按成交值排序)</div>{top20_daily_html_df.to_html(escape=False)}<div class="section-divider"></div><div class="sub-title">🔥 一周表現最強 Top 20 (按成交值排序)</div>{top20_html_df.to_html(escape=False)}</body></html>"""
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
     history_dir = os.path.join(script_dir, "history")
-    os.makedirs(history_dir, exist_ok=True) 
+    os.makedirs(history_dir, exist_ok=True)
 
     excel_path = os.path.join(history_dir, f"{time_str}_US_Top200.xlsx")
     with pd.ExcelWriter(excel_path) as writer:
         df.to_excel(writer, sheet_name='Top 200 成交值')
-        top20_daily_df.to_excel(writer, sheet_name='當日強勢 Top 20') 
+        top20_daily_df.to_excel(writer, sheet_name='當日強勢 Top 20')
         top20_perf_df.to_excel(writer, sheet_name='一周強勢 Top 20')
-        
+
     history_html_path = os.path.join(history_dir, f"{time_str}_US_Top200.html")
     with open(history_html_path, "w", encoding="utf-8") as f:
         f.write(html_content)
-    
+
     html_path = os.path.join(script_dir, "us_latest.html")
     with open(html_path, "w", encoding="utf-8") as f:
         f.write(html_content)
@@ -121,4 +140,4 @@ try:
 except Exception as e:
     print("❌ 程式執行失敗，詳細錯誤訊息如下：")
     traceback.print_exc()
-    sys.exit(1) # 🔥 關鍵：如果失敗，強制 GitHub 報錯亮紅燈！
+    sys.exit(1)
